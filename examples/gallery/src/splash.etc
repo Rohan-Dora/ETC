@@ -1,0 +1,30 @@
+/* ---------- SPLASH SCREEN ---------- */
+
+screen splash
+  column
+    use page
+    center
+
+    image "app-icon.png"
+      width 120
+      height 120
+      round 32
+      shadow blur 40 color #DD247699
+
+      when screen opens
+        start scale 0.3 opacity 0
+        animate to scale 1 opacity 1 in 700ms bounce
+
+    text "Lumina"
+      size 40
+      bold
+      color gradient #FF512F #DD2476 #7928CA
+      margin top 20
+
+      when screen opens
+        slide from bottom in 600ms after 300ms
+
+  when screen opens
+    load photos
+    wait 1500ms
+    replace with home

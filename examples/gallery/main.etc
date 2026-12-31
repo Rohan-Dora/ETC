@@ -1,0 +1,7 @@
+load "src/theme.etc"
+load "src/data.etc"
+load "src/styles.etc"
+load "src/logic.etc"
+load "src/splash.etc"
+load "src/home.etc"
+load "src/viewer.etc"

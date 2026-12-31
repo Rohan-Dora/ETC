@@ -1,0 +1,6 @@
+app "Lumina Gallery"
+  package com.ryzix.lumina
+  version "1.0"
+  icon "app-icon.png"
+  start splash
+  permission photos, vibrate

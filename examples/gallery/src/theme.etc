@@ -1,0 +1,6 @@
+/* ---------- THEME ---------- */
+
+let night    = #0B0B14
+let card     = #17172A
+let soft     = #9A9AB8
+let brand    = gradient angle 135 #FF512F #DD2476 #7928CA

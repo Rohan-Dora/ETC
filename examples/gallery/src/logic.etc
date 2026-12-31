@@ -1,0 +1,36 @@
+/* ---------- LOGIC ---------- */
+
+task load photos
+  photos = phone photos newest first
+  liked = load "liked" or []
+
+task visible photos
+  let result = []
+  for each photo in photos
+    if filter is "Liked" and photo not in liked
+      skip
+    if filter is "Camera" and photo album is not "Camera"
+      skip
+    if search is not "" and search not in photo name
+      skip
+    add photo to result
+  give back result
+
+task toggle like(photo)
+  if photo in liked
+    remove photo from liked
+    vibrate 20ms
+  else
+    add photo to liked
+    vibrate 40ms
+  save liked as "liked"
+
+task delete(photo)
+  ask "Delete this photo?"
+    if yes
+      delete photo from phone
+      remove photo from photos
+      remove photo from liked
+      save liked as "liked"
+      show message "Photo deleted"
+      go back

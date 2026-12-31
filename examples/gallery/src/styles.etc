@@ -1,0 +1,33 @@
+/* ---------- STYLES ---------- */
+
+style page
+  width full
+  height full
+  background night
+
+style chip
+  padding 8 18
+  round full
+  background card
+  color soft
+  size 14
+
+  when pressed
+    scale 0.92 in 100ms
+
+style chip active
+  use chip
+  background brand
+  color #FFFFFF
+  bold
+
+style round button
+  width 52
+  height 52
+  round full
+  background #FFFFFF22
+  color #FFFFFF
+  size 22
+
+  when pressed
+    scale 0.85 in 100ms

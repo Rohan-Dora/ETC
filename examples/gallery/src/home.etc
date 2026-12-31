@@ -1,0 +1,85 @@
+/* ---------- HOME SCREEN ---------- */
+
+screen home
+  column
+    use page
+    padding top safe left 16 right 16
+    gap 14
+
+    text "My Gallery"
+      size 32
+      bold
+      color #FFFFFF
+
+    text "{photos count} memories"
+      size 14
+      color soft
+
+    input search
+      hint "Search photos"
+      width full
+      padding 14 18
+      round 18
+      background card
+      color #FFFFFF
+      border 1 #FFFFFF18
+
+      when focused
+        border 2 gradient #FF512F #7928CA in 250ms
+
+    row
+      gap 10
+      scroll sideways
+
+      for each name in ["All", "Camera", "Liked"]
+        button name
+          if filter is name
+            use chip active
+          else
+            use chip
+
+          when tap
+            animate in 300ms
+              filter = name
+
+    if visible photos is empty
+      column
+        width full
+        grow
+        center
+
+        text "No photos here"
+          color soft
+          size 18
+
+    else
+      grid visible photos as photo
+        columns 3
+        gap 6
+        scroll
+
+        image photo
+          ratio 1 by 1
+          fit cover
+          round 14
+          shared name photo id      /* grows smoothly into the viewer */
+
+          when appears
+            start scale 0.8 opacity 0
+            animate to scale 1 opacity 1 in 350ms after item number × 30ms
+
+          when pressed
+            scale 0.94 in 100ms
+
+          when tap
+            go to viewer with photo
+
+          when long press
+            toggle like(photo)
+
+          if photo in liked
+            text "♥"
+              position top right
+              margin 6
+              size 16
+              color #FF2D75

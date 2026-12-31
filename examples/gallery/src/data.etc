@@ -1,0 +1,6 @@
+/* ---------- DATA ---------- */
+
+let photos = []          /* all photos from the phone */
+let liked = []           /* saved favourites */
+let filter = "All"
+let search = ""
