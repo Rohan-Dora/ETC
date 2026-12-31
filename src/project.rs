@@ -1,6 +1,7 @@
 //! Loads main.etc + config.etc, follows `load`, and checks names and assets.
 
 use crate::parse::{parse, Node};
+use crate::scene::header;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,13 +13,13 @@ pub struct Project {
     pub icon: Option<PathBuf>,
     pub permissions: Vec<String>,
     pub assets: Option<PathBuf>,
-    /// Background of the start screen as 0xAABBGGRR.
-    pub background: u32,
+    /// Generated C tables for the runtime.
+    pub scene: String,
     pub screens: usize,
 }
 
 /// Finds a child ignoring capital/small letters (Assets and assets are the same).
-fn find(dir: &Path, path: &str) -> Option<PathBuf> {
+pub fn find(dir: &Path, path: &str) -> Option<PathBuf> {
     let mut current = dir.to_path_buf();
     for part in path.split('/').filter(|p| !p.is_empty()) {
         let wanted = part.to_lowercase();
@@ -31,11 +32,11 @@ fn find(dir: &Path, path: &str) -> Option<PathBuf> {
     Some(current)
 }
 
-fn text(word: &str) -> String {
+pub fn text(word: &str) -> String {
     word.trim_start_matches(|c| c == '"' || c == '\'').to_string()
 }
 
-fn name_of(words: &[String]) -> String {
+pub fn name_of(words: &[String]) -> String {
     words
         .iter()
         .take_while(|w| !matches!(w.as_str(), "(" | "=" | "with"))
@@ -96,43 +97,6 @@ fn permission(name: &str, at: &str) -> Result<Vec<String>, String> {
         _ => return Err(format!("{at}: permission '{name}' pata nahi")),
     };
     Ok(list.iter().map(|p| format!("android.permission.{p}")).collect())
-}
-
-fn color(word: &str) -> Option<u32> {
-    let hex = word.strip_prefix('#')?;
-    if hex.len() != 6 && hex.len() != 8 {
-        return None;
-    }
-    let rgb = u32::from_str_radix(&hex[..6], 16).ok()?;
-    let (r, g, b) = (rgb >> 16, (rgb >> 8) & 0xff, rgb & 0xff);
-    Some(0xff00_0000 | (b << 16) | (g << 8) | r)
-}
-
-fn background(node: &Node, lets: &HashMap<String, String>, styles: &HashMap<String, &Node>, depth: u8) -> Option<u32> {
-    if depth > 16 {
-        return None;
-    }
-    for child in &node.children {
-        let head = child.head();
-        if head == "when" || head == "if" {
-            continue;
-        }
-        let found = if head == "background" {
-            child.words.get(1).and_then(|w| {
-                color(w).or_else(|| lets.get(&w.to_lowercase()).and_then(|v| color(v)))
-            })
-        } else if head == "use" {
-            styles
-                .get(&name_of(&child.words[1..]))
-                .and_then(|s| background(s, lets, styles, depth + 1))
-        } else {
-            background(child, lets, styles, depth + 1)
-        };
-        if found.is_some() {
-            return found;
-        }
-    }
-    None
 }
 
 fn check(node: &Node, screens: &HashMap<String, &Node>, assets: Option<&PathBuf>) -> Result<(), String> {
@@ -215,23 +179,11 @@ pub fn load(root: &Path) -> Result<Project, String> {
     }
 
     let mut screens: HashMap<String, &Node> = HashMap::new();
-    let mut styles: HashMap<String, &Node> = HashMap::new();
-    let mut lets: HashMap<String, String> = HashMap::new();
     for node in &nodes {
         match node.head().as_str() {
             "screen" => {
                 if screens.insert(name_of(&node.words[1..]), node).is_some() {
                     return Err(format!("{}: ye screen do baar likhi hai", node.at()));
-                }
-            }
-            "style" => {
-                styles.insert(name_of(&node.words[1..]), node);
-            }
-            "let" => {
-                if let Some(eq) = node.words.iter().position(|w| w == "=") {
-                    if let Some(value) = node.words.get(eq + 1) {
-                        lets.insert(name_of(&node.words[1..eq]), value.clone());
-                    }
                 }
             }
             "font" | "icon" | "image" | "data" | "file" => {
@@ -252,10 +204,7 @@ pub fn load(root: &Path) -> Result<Project, String> {
     for node in nodes.iter().filter(|n| matches!(n.head().as_str(), "screen" | "task")) {
         check(node, &screens, assets.as_ref())?;
     }
-    let first = screens
-        .get(&start)
-        .ok_or_else(|| format!("start screen '{start}' nahi mili"))?;
-    let background = background(first, &lets, &styles, 0).unwrap_or(0xff00_0000);
+    let scene = header(&nodes, &start, assets.as_deref())?;
     let count = screens.len();
-    Ok(Project { name, package, version, icon, permissions, assets, background, screens: count })
+    Ok(Project { name, package, version, icon, permissions, assets, scene, screens: count })
 }

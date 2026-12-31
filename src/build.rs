@@ -95,14 +95,14 @@ pub fn apk(p: &Project, root: &Path) -> Result<PathBuf, String> {
     let lib = out.join("apk/lib/arm64-v8a");
     io(fs::create_dir_all(&lib))?;
     io(fs::write(out.join("AndroidManifest.xml"), manifest(p)))?;
-    io(fs::write(out.join("app.h"), format!("#define ETC_BG 0x{:08x}u\n", p.background)))?;
+    io(fs::write(out.join("app.h"), &p.scene))?;
     io(fs::write(out.join("host.c"), HOST))?;
     run(Command::new(clang)
         .args(["-shared", "-fPIC", "-O2", "-Wall", "-Wl,-z,max-page-size=16384"])
         .arg(out.join("host.c"))
         .arg("-o")
         .arg(lib.join("libapp.so"))
-        .arg("-landroid"))?;
+        .args(["-landroid", "-llog"]))?;
 
     let unsigned = out.join("unsigned.apk");
     let mut link = Command::new(tools.join("aapt2"));

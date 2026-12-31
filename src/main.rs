@@ -1,6 +1,7 @@
 mod build;
 mod parse;
 mod project;
+mod scene;
 
 use std::path::PathBuf;
 

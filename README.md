@@ -26,12 +26,12 @@ Asset path `assets/` ke andar se likhte hain. File na mile to build rukta hai.
 photos, videos, music, camera, mic, location, internet, vibrate, notifications,
 ya poora naam: android.permission.NFC
 
-## v0.1 me kya hai
+## v0.2 me kya hai
 
-Ho gaya: project loading, indentation parser, screen/asset checks, manifest, APK,
-start screen ka background colour.
+Screen par: text, button, image, input ka box, row/column, style, gradient,
+`wait` ke baad screen badalna, aur `for each` wale buttons me tap se selection.
 
-Abhi nahi: logic, text, buttons, layout, animation, runtime permission popup,
-fonts/SVG ka use.
+Abhi nahi: photos, grid, typing, animation, shadow, border, permission popup,
+baaki logic aur `rem.`.
 
 Signing: apni key ke liye ETC_KEYSTORE aur ETC_KEYSTORE_PASSWORD set karo.
