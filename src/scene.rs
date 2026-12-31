@@ -9,6 +9,66 @@ const TEXT: u8 = 0;
 const IMAGE: u8 = 1;
 const BUTTON: u8 = 2;
 const INPUT: u8 = 3;
+const GRID: u8 = 4;
+
+/// Entry animation read from `when screen opens` / `when appears`.
+#[derive(Clone, Copy)]
+struct Anim {
+    scale: f32,
+    alpha: f32,
+    slide: u8,
+    ms: u32,
+    delay: u32,
+    bounce: u8,
+}
+
+fn animation(node: &Node) -> Anim {
+    let mut a = Anim { scale: 1.0, alpha: 1.0, slide: 0, ms: 0, delay: 0, bounce: 0 };
+    let blocks = node.children.iter().filter(|c| {
+        c.head() == "when" && c.words.iter().any(|w| w == "opens" || w == "appears")
+    });
+    for line in blocks.flat_map(|b| &b.children) {
+        let w = &line.words;
+        let after = |key: &str| w.iter().position(|v| v == key).and_then(|i| w.get(i + 1));
+        let time = |key: &str| after(key).and_then(|v| v.trim_end_matches("ms").parse::<u32>().ok());
+        match line.head().as_str() {
+            "start" => {
+                a.scale = after("scale").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+                a.alpha = after("opacity").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+            }
+            "slide" => {
+                a.slide = 1;
+                a.alpha = 0.0;
+            }
+            "fade" => a.alpha = 0.0,
+            "animate" => {}
+            _ => continue,
+        }
+        a.ms = time("in").unwrap_or(a.ms);
+        a.delay = time("after").unwrap_or(a.delay);
+        a.bounce |= w.iter().any(|v| v == "bounce") as u8;
+    }
+    a
+}
+
+/// Reads rules like `if filter is "Camera" and photo album is not "Camera"`.
+fn filters(nodes: &[Node], out: &mut String) -> Result<(), String> {
+    for node in nodes {
+        let w = &node.words;
+        if node.head() == "if" && w.len() > 4 && w[2] == "is" && w[4] == "and" {
+            let quoted = |v: &String| v.starts_with('"') || v.starts_with('\'');
+            if quoted(&w[3]) {
+                let liked = w.iter().any(|v| v == "liked");
+                let album = w.iter().skip(5).find(|v| quoted(v)).map(|v| text(v)).unwrap_or_default();
+                if liked || w.iter().any(|v| v == "album") {
+                    out.push_str(&format!("  {{{}, {}, {}}},\n", quote(&text(&w[3]))?, quote(&album)?, liked as u8));
+                }
+            }
+        }
+        filters(&node.children, out)?;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Default)]
 struct Style {
@@ -37,6 +97,8 @@ struct Item {
     group: u32,
     selected: bool,
     fill: bool,
+    cond: u8,
+    anim: Anim,
 }
 
 struct Ctx<'a> {
@@ -46,6 +108,7 @@ struct Ctx<'a> {
     items: Vec<Item>,
     rows: u32,
     groups: u32,
+    cond: u8,
 }
 
 /// #RRGGBB or #RRGGBBAA to Android's 0xAARRGGBB.
@@ -84,6 +147,7 @@ impl<'a> Ctx<'a> {
             "color" => s.color = self.colors(&w[1..]),
             "background" => s.back = self.colors(&w[1..]),
             "round" => s.round = num(1).unwrap_or(999),
+            "columns" => s.width = num(1).unwrap_or(3),
             "width" => s.width = num(1).unwrap_or(0),
             "height" => s.height = num(1).unwrap_or(0),
             "gap" => s.gap = num(1).unwrap_or(0),
@@ -123,7 +187,7 @@ impl<'a> Ctx<'a> {
         let mut out = raw.to_string();
         for (name, value) in &self.lets {
             if value.len() == 2 && value[0] == "[" {
-                out = out.replace(&format!("{{{name} count}}"), "0");
+                out = out.replace(&format!("{{{name} count}}"), "\u{1}");
             }
         }
         out
@@ -131,11 +195,15 @@ impl<'a> Ctx<'a> {
 
     fn push(&mut self, kind: u8, row: u32, label: String, style: Style, fill: bool) {
         let active = style.clone();
-        self.items.push(Item { kind, row, label, style, active, group: 0, selected: false, fill });
+        self.items.push(Item { kind, row, label, style, active, group: 0, selected: false, fill, cond: self.cond, anim: Anim { scale: 1.0, alpha: 1.0, slide: 0, ms: 0, delay: 0, bounce: 0 } });
     }
 
     fn widgets(&mut self, node: &'a Node, row: u32, fill: bool) -> Result<(), String> {
+        let mut after_empty = false;
         for child in &node.children {
+            let before = self.items.len();
+            let was_empty = after_empty;
+            after_empty = false;
             let second = child.words.get(1).cloned().unwrap_or_default();
             match child.head().as_str() {
                 "text" => {
@@ -170,9 +238,30 @@ impl<'a> Ctx<'a> {
                 }
                 "for" => self.repeat(child, row, fill),
                 "if" if child.words.last().map_or(false, |w| w.eq_ignore_ascii_case("empty")) => {
+                    let old = self.cond;
+                    self.cond = 1;
                     self.widgets(child, row, fill)?;
+                    self.cond = old;
+                    after_empty = true;
+                }
+                "else" if was_empty => self.widgets(child, row, fill)?,
+                "grid" => {
+                    let mut style = self.style_of(child);
+                    for image in child.children.iter().filter(|c| c.head() == "image") {
+                        for line in &image.children {
+                            if line.head() == "round" {
+                                self.prop(line, &mut style, 0);
+                            }
+                        }
+                    }
+                    style.height = style.gap;
+                    self.push(GRID, 0, String::new(), style, false);
                 }
                 _ => {}
+            }
+            // A plain widget adds exactly one item: give it this node's animation.
+            if matches!(child.head().as_str(), "text" | "image" | "button") && self.items.len() == before + 1 {
+                self.items[before].anim = animation(child);
             }
         }
         Ok(())
@@ -223,6 +312,8 @@ impl<'a> Ctx<'a> {
                     group: self.groups,
                     selected: initial.as_ref() == Some(value),
                     fill,
+                    cond: self.cond,
+                    anim: animation(button),
                 });
             }
         }
@@ -280,7 +371,7 @@ fn timer(screen: &Node) -> Option<(u32, String)> {
 
 pub fn header(nodes: &[Node], start: &str, assets: Option<&Path>) -> Result<String, String> {
     let mut screens = HashMap::new();
-    let mut ctx = Ctx { lets: HashMap::new(), styles: HashMap::new(), assets, items: Vec::new(), rows: 0, groups: 0 };
+    let mut ctx = Ctx { lets: HashMap::new(), styles: HashMap::new(), assets, items: Vec::new(), rows: 0, groups: 0, cond: 0 };
     for node in nodes {
         match node.head().as_str() {
             "screen" => {
@@ -329,7 +420,7 @@ pub fn header(nodes: &[Node], start: &str, assets: Option<&Path>) -> Result<Stri
         for it in &ctx.items {
             let s = &it.style;
             out.push_str(&format!(
-                "  {{{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}}},\n",
+                "  {{{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}f, {:?}f, {}, {}, {}, {}}},\n",
                 it.kind,
                 it.row,
                 quote(&it.label)?,
@@ -341,7 +432,14 @@ pub fn header(nodes: &[Node], start: &str, assets: Option<&Path>) -> Result<Stri
                 s.top,
                 it.group,
                 it.selected as u8,
-                it.fill as u8
+                it.fill as u8,
+                it.cond,
+                it.anim.scale,
+                it.anim.alpha,
+                it.anim.slide,
+                it.anim.ms,
+                it.anim.delay,
+                it.anim.bounce
             ));
         }
         // C does not allow an empty array.
@@ -356,6 +454,9 @@ pub fn header(nodes: &[Node], start: &str, assets: Option<&Path>) -> Result<Stri
         ));
         i += 1;
     }
+    out.push_str("static const Filter filters[] = {\n");
+    filters(nodes, &mut out)?;
+    out.push_str("  {0, 0, 0}\n};\n");
     out.push_str(&format!("static const Screen screens[] = {{\n{table}}};\n"));
     Ok(out)
 }

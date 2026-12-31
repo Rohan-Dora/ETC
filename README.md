@@ -26,6 +26,11 @@ Asset path `assets/` ke andar se likhte hain. File na mile to build rukta hai.
 photos, videos, music, camera, mic, location, internet, vibrate, notifications,
 ya poora naam: android.permission.NFC
 
+## v0.3 me naya
+
+Photos permission popup, photo grid, scroll, All/Camera filter, splash animation
+(`start`/`animate`, `slide`, `fade`). Liked, full screen viewer aur search abhi nahi.
+
 ## v0.2 me kya hai
 
 Screen par: text, button, image, input ka box, row/column, style, gradient,

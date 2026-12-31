@@ -1,6 +1,6 @@
-app "Lumina Gallery"
-  package com.ryzix.lumina
-  version "1.0"
+app "Autumn Gallery"
+  package com.ryzix.autumm
+  version "1.1"
   icon "app-icon.png"
   start splash
-  permission photos, vibrate
+  permission photos, vibrate, storage

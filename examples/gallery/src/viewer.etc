@@ -50,7 +50,7 @@ screen viewer(photo)
         width full
         padding top safe left 16 right 16 bottom 24
         gap 14
-        background gradient angle 180 #000000CC #00000000
+        background #ff2541
         fade
 
         button "←"
@@ -76,7 +76,7 @@ screen viewer(photo)
         width full
         padding top 32 bottom safe
         space evenly
-        background gradient angle 0 #000000CC #00000000
+        background #ff2541
         slide from bottom
 
         button "♥"

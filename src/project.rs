@@ -85,6 +85,7 @@ fn read(path: &Path, root: &Path, seen: &mut HashSet<PathBuf>, out: &mut Vec<Nod
 fn permission(name: &str, at: &str) -> Result<Vec<String>, String> {
     let list: &[&str] = match name.to_lowercase().as_str() {
         "photos" => &["READ_MEDIA_IMAGES", "READ_EXTERNAL_STORAGE"],
+        "storage" => &["READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_EXTERNAL_STORAGE"],
         "videos" => &["READ_MEDIA_VIDEO", "READ_EXTERNAL_STORAGE"],
         "music" => &["READ_MEDIA_AUDIO", "READ_EXTERNAL_STORAGE"],
         "camera" => &["CAMERA"],

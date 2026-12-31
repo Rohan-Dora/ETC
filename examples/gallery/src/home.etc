@@ -6,8 +6,8 @@ screen home
     padding top safe left 16 right 16
     gap 14
 
-    text "My Gallery"
-      size 32
+    text "Autumn Gallery"
+      size 52
       bold
       color #FFFFFF
 
@@ -25,7 +25,7 @@ screen home
       border 1 #FFFFFF18
 
       when focused
-        border 2 gradient #FF512F #7928CA in 250ms
+        border 2 brand in 250ms
 
     row
       gap 10

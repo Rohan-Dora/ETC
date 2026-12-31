@@ -26,7 +26,7 @@ pub fn manifest(p: &Project) -> String {
         r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}">
 {permissions}    <application android:label="{label}"{icon} android:hasCode="false" android:extractNativeLibs="true">
-        <activity android:name="android.app.NativeActivity" android:exported="true">
+        <activity android:name="android.app.NativeActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
             <meta-data android:name="android.app.lib_name" android:value="app"/>
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

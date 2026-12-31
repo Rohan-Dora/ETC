@@ -6,25 +6,31 @@ screen splash
     center
 
     image "app-icon.png"
-      width 120
-      height 120
-      round 32
-      shadow blur 40 color #DD247699
+      width 132
+      height 132
+      round 36
 
       when screen opens
-        start scale 0.3 opacity 0
-        animate to scale 1 opacity 1 in 700ms bounce
+        start scale 0.2 opacity 0
+        animate to scale 1 opacity 1 in 900ms bounce
 
     text "Lumina"
-      size 40
+      size 44
       bold
-      color gradient #FF512F #DD2476 #7928CA
-      margin top 20
+      color brand
+      margin top 24
 
       when screen opens
-        slide from bottom in 600ms after 300ms
+        slide from bottom in 600ms after 450ms
+
+    text "Your memories"
+      size 15
+      color soft
+
+      when screen opens
+        fade in 500ms after 850ms
 
   when screen opens
     load photos
-    wait 1500ms
+    wait 2000ms
     replace with home
