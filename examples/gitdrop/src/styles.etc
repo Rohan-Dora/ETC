@@ -1,0 +1,41 @@
+/* ---------- STYLES ---------- */
+
+style page
+  width full
+  height full
+  background night
+
+style section
+  size 11
+  bold
+  color soft
+  margin top 12
+
+style chip
+  padding 8 14
+  round full
+  background card
+  color soft
+  size 13
+
+style chip active
+  use chip
+  background brand
+  color #FFFFFF
+  bold
+
+style field
+  width full
+  padding 13 16
+  round 14
+  background card
+  color soft
+  size 14
+
+style primary button
+  padding 14 44
+  round 18
+  background brand brand_deep
+  color #FFFFFF
+  size 16
+  bold

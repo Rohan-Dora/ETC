@@ -1,0 +1,37 @@
+/* ---------- SPLASH SCREEN ---------- */
+
+screen splash
+  column
+    width full
+    height full
+    background brand
+    center
+
+    image "app-icon.png"
+      width 128
+      height 128
+      round 36
+
+      when screen opens
+        start scale 0.2 opacity 0
+        animate to scale 1 opacity 1 in 900ms bounce
+
+    text "GitDrop"
+      size 44
+      bold
+      color #FFFFFF
+      margin top 20
+
+      when screen opens
+        slide from bottom in 600ms after 450ms
+
+    text "Phone se seedha GitHub"
+      size 15
+      color #FFFFFFD9
+
+      when screen opens
+        fade in 500ms after 850ms
+
+  when screen opens
+    wait 2200ms
+    replace with home

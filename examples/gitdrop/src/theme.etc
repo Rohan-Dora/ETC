@@ -1,0 +1,10 @@
+/* ---------- THEME (from GitDrop Theme.kt) ---------- */
+
+let night      = #121010
+let card       = #221C1D
+let container  = #4A0A16
+let onbrand    = #FFD9DE
+let ink        = #F4EDED
+let soft       = #B5A9AB
+let brand      = #FF2541
+let brand_deep = #C9142E

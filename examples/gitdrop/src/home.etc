@@ -1,0 +1,133 @@
+/* ---------- HOME SCREEN ---------- */
+
+screen home
+  column
+    use page
+    padding top safe left 18 right 18
+    gap 10
+
+    row
+      gap 10
+
+      text "GitDrop"
+        size 34
+        bold
+        color ink
+
+      text "@Rohan-Dora"
+        size 12
+        color onbrand
+        background container
+        padding 6 12
+        round full
+
+    text "Pick a folder, push it to GitHub."
+      size 14
+      color soft
+
+    row
+      gap 8
+
+      for each name in ["Home", "Settings", "About"]
+        button name
+          if tab is name
+            use chip active
+          else
+            use chip
+
+    text "GITHUB ACCESS"
+      use section
+
+    text "Connected · Keystore encrypted token"
+      size 13
+      color onbrand
+      background container
+      padding 10 14
+      round 14
+
+    text "REPOSITORY"
+      use section
+
+    row
+      gap 8
+
+      for each name in ["ETC", "GitDrop", "Align"]
+        button name
+          if repo is name
+            use chip active
+          else
+            use chip
+
+    text "BRANCH"
+      use section
+
+    row
+      gap 8
+
+      for each name in ["main", "dev", "release"]
+        button name
+          if branch is name
+            use chip active
+          else
+            use chip
+
+    text "FOLDER ON THIS PHONE"
+      use section
+
+    input folder
+      hint "/storage/emulated/0/ETC"
+      use field
+
+    text "COMMIT"
+      use section
+
+    input message
+      hint "Commit message"
+      use field
+
+    input description
+      hint "Description (optional)"
+      use field
+
+    input destination
+      hint "Destination path in repo (optional)"
+      use field
+
+    button "Push to GitHub"
+      use primary button
+      margin top 8
+
+    text "RECENT PUSHES"
+      use section
+
+    text "v0.4.0 · Rohan-Dora/ETC · main"
+      size 13
+      color ink
+      background card
+      padding 11 14
+      round 14
+
+    text "GitDrop v1.0 · Rohan-Dora/GitDrop · main"
+      size 13
+      color soft
+      background card
+      padding 11 14
+      round 14
+
+    text "APPEARANCE"
+      use section
+
+    row
+      gap 8
+
+      for each name in ["System", "Light", "Dark"]
+        button name
+          if theme is name
+            use chip active
+          else
+            use chip
+
+    text "GitDrop UI mockup in ETC v0.4"
+      size 12
+      color soft
+      margin top 8

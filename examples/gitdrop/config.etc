@@ -1,0 +1,6 @@
+app "GitDrop"
+  package com.rohan.gitdrop.etc
+  version "1.0"
+  icon "app-icon.png"
+  start splash
+  permission internet, vibrate

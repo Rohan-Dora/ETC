@@ -1,0 +1,6 @@
+/* ---------- STATE ---------- */
+
+let tab    = "Home"
+let repo   = "ETC"
+let branch = "main"
+let theme  = "Dark"
