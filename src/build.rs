@@ -102,7 +102,7 @@ pub fn apk(p: &Project, root: &Path) -> Result<PathBuf, String> {
         .arg(out.join("host.c"))
         .arg("-o")
         .arg(lib.join("libapp.so"))
-        .args(["-landroid", "-llog"]))?;
+        .args(["-landroid", "-llog", "-pthread"]))?;
 
     let unsigned = out.join("unsigned.apk");
     let mut link = Command::new(tools.join("aapt2"));

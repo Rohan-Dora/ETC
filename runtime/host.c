@@ -1,5 +1,7 @@
 // Runtime: draws the compiled screens with Android's Canvas, called through JNI.
 #include <android/asset_manager.h>
+#include <android/choreographer.h>
+#include <pthread.h>
 #include <android/configuration.h>
 #include <android/input.h>
 #include <android/looper.h>
@@ -42,10 +44,14 @@ static Box boxes[128];
 #define MAX_PHOTOS 2000
 #define CACHE 90
 static jlong ids[MAX_PHOTOS];
-static char albums[MAX_PHOTOS][32], failed_thumb[MAX_PHOTOS];
+static char albums[MAX_PHOTOS][32], thumb_state[MAX_PHOTOS];
 static jobject thumbs[MAX_PHOTOS];
 static int ring[CACHE], ring_at, photo_count, shown[MAX_PHOTOS], shown_count;
-static int asked, loaded, budget, busy, frame_fd = -1;
+static int asked, loaded, busy, posted;
+static int view = -1, full_index = -1, full_wanted = -1, can_view, flung, dragging;
+static jobject full, surface, resolver_ref, uri_ref;
+static float velocity, drag_x, last_x;
+static int64_t last_move, last_draw;
 static float scroll, last_y, max_scroll;
 static int64_t entered;
 
@@ -211,41 +217,129 @@ static void filter_photos(const Screen *s) {
         if (!rule || (!rule->liked && !strcmp(albums[i], rule->album))) shown[shown_count++] = i;
 }
 
-// At most a few thumbnails are decoded per frame so scrolling stays usable.
-static jobject thumbnail(JNIEnv *env, int i) {
-    if (thumbs[i] || failed_thumb[i]) return thumbs[i];
-    if (budget <= 0) {
-        busy = 1;
-        return NULL;
-    }
-    budget--;
-    jobject bitmap = NULL;
-    if (app->sdkVersion >= 29) {
-        jclass uris = (*env)->FindClass(env, "android/content/ContentUris");
-        jmethodID add = (*env)->GetStaticMethodID(env, uris, "withAppendedId", "(Landroid/net/Uri;J)Landroid/net/Uri;");
-        jobject uri = (*env)->CallStaticObjectMethod(env, uris, add, images_uri(env), ids[i]);
-        jobject size = make(env, "android/util/Size", "(II)V", 256, 256);
-        bitmap = (*env)->CallObjectMethod(env, resolver(env), method(env, "android/content/ContentResolver",
-            "loadThumbnail", "(Landroid/net/Uri;Landroid/util/Size;Landroid/os/CancellationSignal;)Landroid/graphics/Bitmap;"),
-            uri, size, NULL);
-    } else {
+// Photos are decoded on a worker thread; results come back through a pipe.
+typedef struct { int photo, full; float round; jlong id; } Job;
+typedef struct { int photo, full; jobject bitmap; } Done;
+#define QUEUE 48
+static Job queue[QUEUE];
+static int queued, quit, running, results[2] = {-1, -1};
+static pthread_t worker;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
+
+static jobject decode(JNIEnv *env, jlong id, int size) {
+    if (app->sdkVersion < 29) {
         jclass t = (*env)->FindClass(env, "android/provider/MediaStore$Images$Thumbnails");
         jmethodID get = (*env)->GetStaticMethodID(env, t, "getThumbnail",
             "(Landroid/content/ContentResolver;JILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;");
-        bitmap = (*env)->CallStaticObjectMethod(env, t, get, resolver(env), ids[i], 1, NULL);
+        return (*env)->CallStaticObjectMethod(env, t, get, resolver_ref, id, 1, NULL);
     }
-    if (broke(env) || !bitmap) {
-        failed_thumb[i] = 1;
-        return NULL;
+    jclass uris = (*env)->FindClass(env, "android/content/ContentUris");
+    jmethodID add = (*env)->GetStaticMethodID(env, uris, "withAppendedId", "(Landroid/net/Uri;J)Landroid/net/Uri;");
+    jobject uri = (*env)->CallStaticObjectMethod(env, uris, add, uri_ref, id);
+    jobject box = make(env, "android/util/Size", "(II)V", size, size);
+    return (*env)->CallObjectMethod(env, resolver_ref, method(env, "android/content/ContentResolver",
+        "loadThumbnail", "(Landroid/net/Uri;Landroid/util/Size;Landroid/os/CancellationSignal;)Landroid/graphics/Bitmap;"),
+        uri, box, NULL);
+}
+
+// Centre-crops to a 256px square with round corners, so scrolling only has to copy it.
+static jobject square(JNIEnv *env, jobject bitmap, float round) {
+    int w = (*env)->CallIntMethod(env, bitmap, method(env, "android/graphics/Bitmap", "getWidth", "()I"));
+    int h = (*env)->CallIntMethod(env, bitmap, method(env, "android/graphics/Bitmap", "getHeight", "()I"));
+    int side = w < h ? w : h;
+    jclass config = (*env)->FindClass(env, "android/graphics/Bitmap$Config");
+    jfieldID argb = (*env)->GetStaticFieldID(env, config, "ARGB_8888", "Landroid/graphics/Bitmap$Config;");
+    jclass bitmaps = (*env)->FindClass(env, "android/graphics/Bitmap");
+    jmethodID create = (*env)->GetStaticMethodID(env, bitmaps, "createBitmap",
+        "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
+    jobject out = (*env)->CallStaticObjectMethod(env, bitmaps, create, 256, 256,
+        (*env)->GetStaticObjectField(env, config, argb));
+    jobject canvas = make(env, CANVAS, "(Landroid/graphics/Bitmap;)V", out);
+    jobject src = make(env, "android/graphics/Rect", "(IIII)V",
+        (w - side) / 2, (h - side) / 2, (w + side) / 2, (h + side) / 2);
+    Box b = {0, 0, 256, 256};
+    picture(env, canvas, bitmap, src, b, round);
+    return out;
+}
+
+static void *load(void *unused) {
+    (void)unused;
+    JNIEnv *env = NULL;
+    if ((*app->vm)->AttachCurrentThread(app->vm, &env, NULL) != 0) return NULL;
+    for (;;) {
+        pthread_mutex_lock(&lock);
+        while (!queued && !quit) pthread_cond_wait(&wake, &lock);
+        if (quit) {
+            pthread_mutex_unlock(&lock);
+            break;
+        }
+        Job job = queue[--queued];
+        pthread_mutex_unlock(&lock);
+        if ((*env)->PushLocalFrame(env, 64) != 0) continue;
+        Done done = {job.photo, job.full, NULL};
+        jobject bitmap = decode(env, job.id, job.full ? 1600 : 256);
+        if (!broke(env) && bitmap) {
+            if (!job.full) bitmap = square(env, bitmap, job.round);
+            if (!broke(env) && bitmap) done.bitmap = (*env)->NewGlobalRef(env, bitmap);
+        }
+        (*env)->PopLocalFrame(env, NULL);
+        if (write(results[1], &done, sizeof done) != sizeof done && done.bitmap)
+            (*env)->DeleteGlobalRef(env, done.bitmap);
     }
-    int old = ring[ring_at] - 1;
-    if (old >= 0 && thumbs[old]) {
-        (*env)->DeleteGlobalRef(env, thumbs[old]);
-        thumbs[old] = NULL;
+    (*app->vm)->DetachCurrentThread(app->vm);
+    return NULL;
+}
+
+// Newest request is served first: that is what is on screen right now.
+static void request(int i, int big, float round) {
+    pthread_mutex_lock(&lock);
+    if (queued == QUEUE) {
+        if (!queue[0].full) thumb_state[queue[0].photo] = 0;
+        else full_wanted = -1;
+        memmove(queue, queue + 1, sizeof(Job) * --queued);
     }
-    ring[ring_at] = i + 1;
-    ring_at = (ring_at + 1) % CACHE;
-    return thumbs[i] = (*env)->NewGlobalRef(env, bitmap);
+    queue[queued++] = (Job){i, big, round, ids[i]};
+    pthread_cond_signal(&wake);
+    pthread_mutex_unlock(&lock);
+}
+
+static void request_frame(void);
+
+static int arrived(int fd, int events, void *data) {
+    (void)events;
+    (void)data;
+    Done done;
+    if (read(fd, &done, sizeof done) != sizeof done) return 1;
+    JNIEnv *env = app->env;
+    if (done.full) {
+        if (done.photo != full_wanted) {
+            if (done.bitmap) (*env)->DeleteGlobalRef(env, done.bitmap);
+        } else if (done.bitmap) {
+            if (full) (*env)->DeleteGlobalRef(env, full);
+            full = done.bitmap;
+            full_index = done.photo;
+        }
+    } else if (done.bitmap) {
+        int old = ring[ring_at] - 1;
+        if (old >= 0 && thumbs[old]) {
+            (*env)->DeleteGlobalRef(env, thumbs[old]);
+            thumbs[old] = NULL;
+            thumb_state[old] = 0;
+        }
+        ring[ring_at] = done.photo + 1;
+        ring_at = (ring_at + 1) % CACHE;
+        thumbs[done.photo] = done.bitmap;
+    }
+    request_frame();
+    return 1;
+}
+
+static void blit(JNIEnv *env, jobject canvas, jobject bitmap, Box b) {
+    jobject rect = make(env, "android/graphics/RectF", "(FFFF)V", b.x, b.y, b.x + b.w, b.y + b.h);
+    CALL_VOID(canvas, CANVAS, "drawBitmap",
+        "(Landroid/graphics/Bitmap;Landroid/graphics/Rect;Landroid/graphics/RectF;Landroid/graphics/Paint;)V",
+        bitmap, NULL, rect, make(env, PAINT, "(I)V", 3));
 }
 
 static void grid(JNIEnv *env, jobject canvas, const Item *it, Box b, float height) {
@@ -257,21 +351,22 @@ static void grid(JNIEnv *env, jobject canvas, const Item *it, Box b, float heigh
         if (c.y + cell < 0 || c.y > height) continue;
         (*env)->PushLocalFrame(env, 32);
         float r = it->look.round * density;
-        jobject bitmap = thumbnail(env, shown[n]);
-        if (!bitmap) {
-            rounded(env, canvas, c, r, paint_for(env, dim, c, 12, 0));
+        int i = shown[n];
+        if (thumbs[i]) {
+            blit(env, canvas, thumbs[i], c);
         } else {
-            int w = (*env)->CallIntMethod(env, bitmap, method(env, "android/graphics/Bitmap", "getWidth", "()I"));
-            int h = (*env)->CallIntMethod(env, bitmap, method(env, "android/graphics/Bitmap", "getHeight", "()I"));
-            int side = w < h ? w : h;
-            jobject src = make(env, "android/graphics/Rect", "(IIII)V",
-                (w - side) / 2, (h - side) / 2, (w + side) / 2, (h + side) / 2);
-            picture(env, canvas, bitmap, src, c, r);
+            rounded(env, canvas, c, r, paint_for(env, dim, c, 12, 0));
+            if (!thumb_state[i]) {
+                thumb_state[i] = 1;
+                request(i, 0, r * 256 / cell);
+            }
         }
         (*env)->PopLocalFrame(env, NULL);
     }
 }
 
+static void blit(JNIEnv *env, jobject canvas, jobject bitmap, Box b);
+static float status_bar(JNIEnv *env);
 static jobject logo;
 static const char *logo_path;
 
@@ -421,27 +516,75 @@ static float layout(JNIEnv *env, jobject canvas, const Screen *s, float width, f
     return y + row_height;
 }
 
+static void label(JNIEnv *env, jobject canvas, const char *value, float x, float y, int size) {
+    uint32_t white[3] = {0xffffffffu, 0xffffffffu, 0xffffffffu};
+    Box none = {0, 0, 0, 0};
+    CALL_VOID(canvas, CANVAS, "drawText", "(Ljava/lang/String;FFLandroid/graphics/Paint;)V",
+        (*env)->NewStringUTF(env, value), x, y, paint_for(env, white, none, size, 1));
+}
+
+static void viewer(JNIEnv *env, jobject canvas, float width, float height) {
+    CALL_VOID(canvas, CANVAS, "drawColor", "(I)V", (jint)0xff000000u);
+    int i = shown[view];
+    if (full_wanted != i) {
+        full_wanted = i;
+        request(i, 1, 0);
+    }
+    jobject bitmap = full_index == i ? full : thumbs[i];
+    if (bitmap) {
+        int w = (*env)->CallIntMethod(env, bitmap, method(env, "android/graphics/Bitmap", "getWidth", "()I"));
+        int h = (*env)->CallIntMethod(env, bitmap, method(env, "android/graphics/Bitmap", "getHeight", "()I"));
+        float k = width / w < height / h ? width / w : height / h;
+        Box b = {(width - w * k) / 2 + drag_x, (height - h * k) / 2, w * k, h * k};
+        blit(env, canvas, bitmap, b);
+    }
+    float top = status_bar(env);
+    char count[32];
+    snprintf(count, sizeof count, "%d / %d", view + 1, shown_count);
+    label(env, canvas, "\xe2\x86\x90", 20 * density, top + 36 * density, 28);
+    label(env, canvas, count, width / 2 - 24 * density, top + 34 * density, 16);
+}
+
 static void draw(void) {
-    if (!window) return;
+    if (!window || !surface) return;
     busy = 0;
-    budget = 3;
+    int64_t now = now_ms(), dt = now - last_draw;
+    if (dt > 32) dt = 32;
+    last_draw = now;
+    if (velocity != 0) {
+        scroll += velocity * dt;
+        velocity *= 0.95f;
+        if (scroll <= 0 || scroll >= max_scroll || (velocity < 0.05f && velocity > -0.05f)) velocity = 0;
+        if (scroll < 0) scroll = 0;
+        if (scroll > max_scroll) scroll = max_scroll;
+        busy = 1;
+    }
+    if (!dragging && drag_x != 0) {
+        drag_x *= 0.7f;
+        if (drag_x < 1 && drag_x > -1) drag_x = 0;
+        busy = 1;
+    }
     filter_photos(&screens[current]);
     JNIEnv *env = app->env;
     if ((*env)->PushLocalFrame(env, 64) != 0) return;
     float width = ANativeWindow_getWidth(window), height = ANativeWindow_getHeight(window);
-    jobject surface = ANativeWindow_toSurface(env, window);
     jobject canvas = (*env)->CallObjectMethod(env, surface, method(env, "android/view/Surface",
-        "lockCanvas", "(Landroid/graphics/Rect;)Landroid/graphics/Canvas;"), NULL);
+        "lockHardwareCanvas", "()Landroid/graphics/Canvas;"));
     if (canvas && !(*env)->ExceptionCheck(env)) {
-        const Screen *s = &screens[current];
-        CALL_VOID(canvas, CANVAS, "drawColor", "(I)V", (jint)s->back);
-        float top = status_bar(env) + 12 * density;
-        if (s->center) top = (height - layout(env, NULL, s, width, 0, 0)) / 2;
-        float end = layout(env, canvas, s, width, top - scroll, 0);
-        max_scroll = end + scroll + 24 * density - height;
-        if (max_scroll < 0) max_scroll = 0;
-        float rest = layout(env, NULL, s, width, 0, 1);
-        layout(env, canvas, s, width, end + (height - end - rest) / 2, 1);
+        if (view >= 0 && view < shown_count) {
+            viewer(env, canvas, width, height);
+        } else {
+            view = -1;
+            const Screen *s = &screens[current];
+            CALL_VOID(canvas, CANVAS, "drawColor", "(I)V", (jint)s->back);
+            float top = status_bar(env) + 12 * density;
+            if (s->center) top = (height - layout(env, NULL, s, width, 0, 0)) / 2;
+            float end = layout(env, canvas, s, width, top - scroll, 0);
+            max_scroll = end + scroll + 24 * density - height;
+            if (max_scroll < 0) max_scroll = 0;
+            float rest = layout(env, NULL, s, width, 0, 1);
+            layout(env, canvas, s, width, end + (height - end - rest) / 2, 1);
+        }
         CALL_VOID(surface, "android/view/Surface", "unlockCanvasAndPost",
             "(Landroid/graphics/Canvas;)V", canvas);
     }
@@ -450,19 +593,21 @@ static void draw(void) {
         (*env)->ExceptionClear(env);
     }
     (*env)->PopLocalFrame(env, NULL);
-    // Ask for one more frame while something is animating or still loading.
-    if (busy && frame_fd >= 0) {
-        struct itimerspec next = {{0, 0}, {0, 16000000L}};
-        timerfd_settime(frame_fd, 0, &next, NULL);
-    }
+    if (busy) request_frame();
 }
 
-static int frame(int fd, int events, void *data) {
-    (void)events;
+static void on_frame(long nanos, void *data) {
+    (void)nanos;
     (void)data;
-    uint64_t count;
-    if (read(fd, &count, sizeof count) == sizeof count) draw();
-    return 1;
+    posted = 0;
+    draw();
+}
+
+// One redraw at the next screen refresh, however many times it is asked for.
+static void request_frame(void) {
+    if (posted) return;
+    posted = 1;
+    AChoreographer_postFrameCallback(AChoreographer_getInstance(), on_frame, NULL);
 }
 
 static void focus(ANativeActivity *activity, int focused) {
@@ -494,7 +639,27 @@ static int tick(int fd, int events, void *data) {
     return 1;
 }
 
+static int open_photo(float x, float y) {
+    const Screen *s = &screens[current];
+    for (int i = 0; i < s->count && i < 128; i++) {
+        const Item *it = &s->items[i];
+        Box b = boxes[i];
+        if (it->kind != GRID || !it->selected || !shown_count || x < b.x || x > b.x + b.w || y < b.y) continue;
+        int cols = it->width ? it->width : 3;
+        float gap = it->height * density, step = (b.w - gap * (cols - 1)) / cols + gap;
+        int n = (int)((y - b.y) / step) * cols + (int)((x - b.x) / step);
+        if (n >= 0 && n < shown_count) {
+            view = n;
+            drag_x = 0;
+            request_frame();
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void tap(float x, float y) {
+    if (open_photo(x, y)) return;
     const Screen *s = &screens[current];
     for (int i = 0; i < s->count && i < 128; i++) {
         Box b = boxes[i];
@@ -513,6 +678,54 @@ static void tap(float x, float y) {
     }
 }
 
+static void touch(AInputEvent *event) {
+    int action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
+    float x = AMotionEvent_getX(event, 0), y = AMotionEvent_getY(event, 0);
+    float slop = 10 * density;
+    int64_t now = now_ms();
+    if (action == AMOTION_EVENT_ACTION_DOWN) {
+        flung = velocity != 0;
+        velocity = 0;
+        dragging = 0;
+        down_x = last_x = x;
+        down_y = last_y = y;
+        last_move = now;
+    } else if (action == AMOTION_EVENT_ACTION_MOVE) {
+        if (abs((int)(x - down_x)) > slop || abs((int)(y - down_y)) > slop) dragging = 1;
+        if (!dragging) return;
+        if (view >= 0) {
+            drag_x += x - last_x;
+        } else {
+            float moved = last_y - y;
+            scroll += moved;
+            if (scroll < 0) scroll = 0;
+            if (scroll > max_scroll) scroll = max_scroll;
+            if (now > last_move) velocity = 0.6f * velocity + 0.4f * moved / (now - last_move);
+        }
+        last_x = x;
+        last_y = y;
+        last_move = now;
+        request_frame();
+    } else if (action == AMOTION_EVENT_ACTION_UP) {
+        float width = window ? ANativeWindow_getWidth(window) : 0;
+        if (now - last_move > 80) velocity = 0;
+        if (view >= 0) {
+            if (dragging && drag_x < -width * 0.18f && view + 1 < shown_count) view++, drag_x += width;
+            else if (dragging && drag_x > width * 0.18f && view > 0) view--, drag_x -= width;
+            else if (!dragging && x < 72 * density && y < 120 * density) view = -1;
+        } else if (!dragging && !flung) {
+            tap(x, y);
+        }
+        dragging = 0;
+        last_draw = now;
+        request_frame();
+    } else if (action == AMOTION_EVENT_ACTION_CANCEL) {
+        dragging = 0;
+        velocity = 0;
+        request_frame();
+    }
+}
+
 // Input must be consumed, otherwise Android shows "app not responding".
 static int drain(int fd, int events, void *data) {
     (void)fd;
@@ -523,20 +736,14 @@ static int drain(int fd, int events, void *data) {
         if (AInputQueue_preDispatchEvent(queue, event)) continue;
         int handled = 0;
         if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_MOTION) {
-            int action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
-            float x = AMotionEvent_getX(event, 0), y = AMotionEvent_getY(event, 0);
-            if (action == AMOTION_EVENT_ACTION_DOWN) down_x = x, down_y = last_y = y;
-            if (action == AMOTION_EVENT_ACTION_MOVE && max_scroll > 0) {
-                scroll += last_y - y;
-                last_y = y;
-                if (scroll < 0) scroll = 0;
-                if (scroll > max_scroll) scroll = max_scroll;
-                busy = 1;
-                struct itimerspec next = {{0, 0}, {0, 1000000L}};
-                timerfd_settime(frame_fd, 0, &next, NULL);
+            touch(event);
+            handled = 1;
+        } else if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY
+                   && AKeyEvent_getKeyCode(event) == AKEYCODE_BACK && view >= 0) {
+            if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_UP) {
+                view = -1;
+                request_frame();
             }
-            if (action == AMOTION_EVENT_ACTION_UP && abs((int)(x - down_x)) < 16 * density
-                && abs((int)(y - down_y)) < 16 * density) tap(x, y);
             handled = 1;
         }
         AInputQueue_finishEvent(queue, event, handled);
@@ -546,6 +753,13 @@ static int drain(int fd, int events, void *data) {
 
 static void window_shown(ANativeActivity *activity, ANativeWindow *w) {
     (void)activity;
+    if (window != w || !surface) {
+        JNIEnv *env = app->env;
+        if (surface) (*env)->DeleteGlobalRef(env, surface);
+        jobject local = ANativeWindow_toSurface(env, w);
+        surface = (*env)->NewGlobalRef(env, local);
+        (*env)->DeleteLocalRef(env, local);
+    }
     window = w;
     if (current == 0) entered = now_ms();
     photos();
@@ -555,6 +769,12 @@ static void window_shown(ANativeActivity *activity, ANativeWindow *w) {
 static void window_gone(ANativeActivity *activity, ANativeWindow *w) {
     (void)activity;
     (void)w;
+    JNIEnv *env = app->env;
+    if (surface) {
+        CALL_VOID(surface, "android/view/Surface", "release", "()V", 0);
+        (*env)->DeleteGlobalRef(env, surface);
+        surface = NULL;
+    }
     window = NULL;
 }
 
@@ -575,15 +795,27 @@ static void destroyed(ANativeActivity *activity) {
         close(timer_fd);
         timer_fd = -1;
     }
-    if (frame_fd >= 0) {
-        ALooper_removeFd(ALooper_forThread(), frame_fd);
-        close(frame_fd);
-        frame_fd = -1;
+    if (running) {
+        pthread_mutex_lock(&lock);
+        quit = 1;
+        pthread_cond_signal(&wake);
+        pthread_mutex_unlock(&lock);
+        pthread_join(worker, NULL);
+        running = 0;
+    }
+    if (results[0] >= 0) {
+        ALooper_removeFd(ALooper_forThread(), results[0]);
+        close(results[0]);
+        close(results[1]);
+        results[0] = results[1] = -1;
     }
     JNIEnv *env = activity->env;
     for (int i = 0; i < MAX_PHOTOS; i++)
         if (thumbs[i]) (*env)->DeleteGlobalRef(env, thumbs[i]), thumbs[i] = NULL;
     if (logo) (*env)->DeleteGlobalRef(env, logo), logo = NULL;
+    if (full) (*env)->DeleteGlobalRef(env, full), full = NULL;
+    if (resolver_ref) (*env)->DeleteGlobalRef(env, resolver_ref), resolver_ref = NULL;
+    if (uri_ref) (*env)->DeleteGlobalRef(env, uri_ref), uri_ref = NULL;
 }
 
 __attribute__((visibility("default")))
@@ -597,10 +829,17 @@ void ANativeActivity_onCreate(ANativeActivity *activity, void *state, size_t siz
     scroll = max_scroll = 0;
     entered = now_ms();
     memset(ring, 0, sizeof ring);
-    memset(failed_thumb, 0, sizeof failed_thumb);
-    frame_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-    if (frame_fd >= 0)
-        ALooper_addFd(ALooper_forThread(), frame_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, frame, NULL);
+    memset(thumb_state, 0, sizeof thumb_state);
+    view = full_index = full_wanted = -1;
+    queued = quit = posted = 0;
+    velocity = drag_x = 0;
+    JNIEnv *env = activity->env;
+    resolver_ref = (*env)->NewGlobalRef(env, resolver(env));
+    uri_ref = (*env)->NewGlobalRef(env, images_uri(env));
+    if (pipe(results) == 0) {
+        ALooper_addFd(ALooper_forThread(), results[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, arrived, NULL);
+        running = pthread_create(&worker, NULL, load, NULL) == 0;
+    }
 
     AConfiguration *config = AConfiguration_new();
     AConfiguration_fromAssetManager(config, activity->assetManager);

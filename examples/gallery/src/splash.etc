@@ -14,7 +14,7 @@ screen splash
         start scale 0.2 opacity 0
         animate to scale 1 opacity 1 in 900ms bounce
 
-    text "Lumina"
+    text "Autumn"
       size 44
       bold
       color brand

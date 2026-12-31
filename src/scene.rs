@@ -51,6 +51,16 @@ fn animation(node: &Node) -> Anim {
     a
 }
 
+fn goes(node: &Node) -> bool {
+    (node.head() == "go" && node.words.get(1).map_or(false, |w| w == "to")) || node.children.iter().any(goes)
+}
+
+fn opens_on_tap(node: &Node) -> bool {
+    node.children.iter().any(|c| {
+        (c.head() == "when" && c.words.iter().any(|w| w == "tap") && goes(c)) || opens_on_tap(c)
+    })
+}
+
 /// Reads rules like `if filter is "Camera" and photo album is not "Camera"`.
 fn filters(nodes: &[Node], out: &mut String) -> Result<(), String> {
     for node in nodes {
@@ -256,6 +266,10 @@ impl<'a> Ctx<'a> {
                     }
                     style.height = style.gap;
                     self.push(GRID, 0, String::new(), style, false);
+                    // `when tap` + `go to ...` on a grid opens the photo full screen.
+                    if let Some(last) = self.items.last_mut() {
+                        last.selected = opens_on_tap(child);
+                    }
                 }
                 _ => {}
             }
